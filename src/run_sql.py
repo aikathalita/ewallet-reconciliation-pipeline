@@ -12,7 +12,11 @@ import psycopg
 from config import MATCH_WINDOW_DAYS
 from db import SQL_DIR, connect
 
-STEPS = ["transform", "reconcile", "summary"]
+STEPS = ["transform", "reconcile", "quality_check", "summary"]
+
+
+class QualityError(Exception):
+    """A quality check found bad rows. The pipeline must stop."""
 
 
 def run_step(step, run_date):
@@ -27,7 +31,12 @@ def run_step(step, run_date):
             if cur.description:
                 results += cur.fetchall()
             if not cur.nextset():
-                return results
+                break
+    if step == "quality_check":
+        failed = [f"{row['check_name']} ({row['failed_rows']} rows)" for row in results if row["failed_rows"]]
+        if failed:
+            raise QualityError("failed checks: " + ", ".join(failed))
+    return results
 
 
 def main():
@@ -37,7 +46,7 @@ def main():
     args = parser.parse_args()
     try:
         results = run_step(args.step, args.run_date)
-    except psycopg.Error as error:
+    except (psycopg.Error, QualityError) as error:
         sys.exit(f"ERROR: {args.step} failed for {args.run_date}: {error}")
     print(f"{args.step} {args.run_date}: done")
     for row in results:
