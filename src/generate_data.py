@@ -1,0 +1,186 @@
+"""Generate simulated e-wallet and bank files with planted errors.
+
+Output:
+  data/incoming/wallet_YYYY-MM-DD.csv   what the e-wallet recorded that day
+  data/incoming/bank_YYYY-MM-DD.csv     what the bank booked that day
+  data/answer_key/answer_key.csv        planted errors, for evaluation only
+
+One extra day is written after the last day. Its wallet file has only a header,
+and its bank file has only the late transactions from the day before.
+All timestamps are local time in Asia/Jakarta.
+"""
+
+import argparse
+import csv
+import random
+from datetime import date, datetime, time, timedelta
+from pathlib import Path
+
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+
+WALLET_COLUMNS = ["trx_id", "user_id", "merchant_id", "type", "amount", "trx_at"]
+BANK_COLUMNS = ["bank_ref", "trx_id", "amount", "booked_at"]
+KEY_COLUMNS = ["trx_date", "trx_id", "error_type", "detail"]
+
+TRX_TYPES = ["PAYMENT", "TRANSFER", "TOPUP", "CASHOUT"]
+# Amounts are rounded to a realistic step for each type (in rupiah).
+AMOUNT_STEP = {"PAYMENT": 500, "TRANSFER": 1_000, "TOPUP": 10_000, "CASHOUT": 50_000}
+
+ERROR_TYPES = ["MISSING_IN_BANK", "MISSING_IN_WALLET", "AMOUNT_MISMATCH", "DUPLICATE", "LATE"]
+ERROR_RATE = 0.01  # share of daily transactions, for each error type
+
+# Relative traffic for hour 0..23: quiet at night, busy at lunch and evening.
+HOUR_WEIGHTS = [1, 1, 1, 1, 1, 2, 4, 6, 7, 7, 8, 10, 11, 9, 7, 7, 8, 10, 11, 11, 9, 7, 4, 2]
+
+
+def make_users(rng, count):
+    """Give every user their own spending level, activity and favourite types."""
+    return [
+        {
+            "user_id": f"U{number:05d}",
+            "typical_amount": rng.lognormvariate(11, 0.8),  # median about Rp60,000
+            "activity": rng.lognormvariate(0, 0.5),
+            "type_weights": [rng.uniform(3, 10), rng.uniform(1, 5), rng.uniform(1, 4), rng.uniform(0, 2)],
+        }
+        for number in range(1, count + 1)
+    ]
+
+
+def make_transactions(rng, day, count, users, merchants):
+    """Create one day of transactions. At most one planted error per transaction."""
+    errors_per_type = round(count * ERROR_RATE)
+    planted = [error for error in ERROR_TYPES for _ in range(errors_per_type)]
+    planted += [None] * (count - len(planted))
+
+    transactions = []
+    for user, error in zip(rng.choices(users, [u["activity"] for u in users], k=count), planted):
+        trx_type = rng.choices(TRX_TYPES, user["type_weights"])[0]
+        step = AMOUNT_STEP[trx_type]
+        amount = max(1, round(user["typical_amount"] * rng.lognormvariate(0, 0.4) / step)) * step
+
+        if error == "LATE":  # only happens shortly before midnight
+            clock = time(23, rng.randint(30, 59), rng.randint(0, 59))
+        else:
+            hour = rng.choices(range(24), HOUR_WEIGHTS)[0]
+            clock = time(hour, rng.randint(0, 59), rng.randint(0, 59))
+
+        transactions.append({
+            "user_id": user["user_id"],
+            "merchant_id": rng.choice(merchants) if trx_type == "PAYMENT" else "",
+            "type": trx_type,
+            "amount": amount,
+            "trx_at": datetime.combine(day, clock),
+            "error": error,
+        })
+
+    # IDs follow time order, so an ID never hints at which rows have errors.
+    transactions.sort(key=lambda trx: trx["trx_at"])
+    for number, trx in enumerate(transactions, start=1):
+        trx["trx_id"] = f"TRX-{day:%Y%m%d}-{number:05d}"
+    return transactions
+
+
+def split_into_files(rng, day, transactions):
+    """Turn true transactions into wallet rows, bank rows and answer key rows."""
+    end_of_day = datetime.combine(day, time(23, 59, 59))
+    next_midnight = datetime.combine(day + timedelta(days=1), time())
+    wallet, bank_today, bank_tomorrow, key = [], [], [], []
+    duplicate_count = 0
+
+    for trx in transactions:
+        error = trx["error"]
+        detail = ""
+        wallet_row = {column: trx[column] for column in WALLET_COLUMNS}
+        # Normal bookings stay on the same day; only LATE ones cross midnight.
+        booked_at = min(trx["trx_at"] + timedelta(seconds=rng.randint(1, 120)), end_of_day)
+        bank_row = {"trx_id": trx["trx_id"], "amount": trx["amount"], "booked_at": booked_at}
+
+        if error == "AMOUNT_MISMATCH":
+            difference = rng.choice([1_000, 2_500, 6_500])
+            if trx["amount"] > 10_000 and rng.random() < 0.5:
+                difference = -difference
+            bank_row["amount"] += difference
+            detail = f"wallet={trx['amount']} bank={bank_row['amount']}"
+        elif error == "LATE":
+            bank_row["booked_at"] = next_midnight + timedelta(seconds=rng.randint(1, 7_200))
+            detail = f"booked_at={bank_row['booked_at']}"
+
+        if error != "MISSING_IN_WALLET":
+            wallet.append(wallet_row)
+        if error == "LATE":
+            bank_tomorrow.append(bank_row)
+        elif error != "MISSING_IN_BANK":
+            bank_today.append(bank_row)
+
+        if error == "DUPLICATE":  # alternate between the two files
+            duplicate_count += 1
+            if duplicate_count % 2 == 1:
+                wallet.append(dict(wallet_row))
+                detail = "file=wallet"
+            else:
+                again = min(booked_at + timedelta(seconds=rng.randint(1, 60)), end_of_day)
+                bank_today.append({**bank_row, "booked_at": again})
+                detail = "file=bank"
+
+        if error:
+            key.append({"trx_date": day, "trx_id": trx["trx_id"], "error_type": error, "detail": detail})
+
+    return wallet, bank_today, bank_tomorrow, key
+
+
+def write_csv(path, columns, rows):
+    with path.open("w", newline="", encoding="utf-8") as file:
+        writer = csv.DictWriter(file, fieldnames=columns, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def write_day(incoming, day, wallet, bank):
+    bank = sorted(bank, key=lambda row: row["booked_at"])
+    for number, row in enumerate(bank, start=1):
+        row["bank_ref"] = f"BNK-{day:%Y%m%d}-{number:05d}"
+    write_csv(incoming / f"wallet_{day}.csv", WALLET_COLUMNS, wallet)
+    write_csv(incoming / f"bank_{day}.csv", BANK_COLUMNS, bank)
+    print(f"{day}  wallet: {len(wallet):>6} rows  bank: {len(bank):>6} rows")
+
+
+def generate(start, days, trx_per_day, seed, data_dir=DATA_DIR):
+    rng = random.Random(seed)
+    users = make_users(rng, max(10, trx_per_day // 4))
+    merchants = [f"M{number:04d}" for number in range(1, max(10, trx_per_day // 20) + 1)]
+
+    incoming = data_dir / "incoming"
+    answer_key = data_dir / "answer_key"
+    incoming.mkdir(parents=True, exist_ok=True)
+    answer_key.mkdir(parents=True, exist_ok=True)
+    # Remove files from an earlier run so different sizes never get mixed.
+    for pattern in ("wallet_*.csv", "bank_*.csv"):
+        for old_file in incoming.glob(pattern):
+            old_file.unlink()
+
+    key, late_from_yesterday = [], []
+    for offset in range(days):
+        day = start + timedelta(days=offset)
+        transactions = make_transactions(rng, day, trx_per_day, users, merchants)
+        wallet, bank, late, day_key = split_into_files(rng, day, transactions)
+        write_day(incoming, day, wallet, late_from_yesterday + bank)
+        late_from_yesterday = late
+        key += day_key
+
+    write_day(incoming, start + timedelta(days=days), [], late_from_yesterday)
+    write_csv(answer_key / "answer_key.csv", KEY_COLUMNS, key)
+    print(f"answer key: {len(key)} planted errors")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--start", type=date.fromisoformat, default=date(2026, 11, 1))
+    parser.add_argument("--days", type=int, default=3)
+    parser.add_argument("--trx-per-day", type=int, default=200)
+    parser.add_argument("--seed", type=int, default=42)
+    args = parser.parse_args()
+    generate(args.start, args.days, args.trx_per_day, args.seed)
+
+
+if __name__ == "__main__":
+    main()

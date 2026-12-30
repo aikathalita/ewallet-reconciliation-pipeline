@@ -1,0 +1,17 @@
+# Rahasia (password database)
+.env
+
+# Data simulasi dan kunci jawaban, bisa dibuat ulang dari script
+data/
+
+# Catatan belajar pribadi
+BELAJAR.md
+
+# File otomatis dari Python
+.venv/
+__pycache__/
+.pytest_cache/
+
+# Log Airflow
+logs/
+CLAUDE.md
