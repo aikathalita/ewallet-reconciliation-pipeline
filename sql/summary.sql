@@ -1,5 +1,5 @@
 -- Daily summary: number of transactions and total amount for each status.
--- Refreshes the run date and the day before, just like reconcile.sql.
+-- Refreshes the same days as reconcile.sql, because their statuses may have changed.
 
 CREATE TABLE IF NOT EXISTS daily_summary (
     trx_date     DATE NOT NULL,
@@ -10,16 +10,16 @@ CREATE TABLE IF NOT EXISTS daily_summary (
 );
 
 DELETE FROM daily_summary
-WHERE trx_date BETWEEN %(run_date)s::DATE - 1 AND %(run_date)s::DATE;
+WHERE trx_date BETWEEN %(run_date)s::DATE - %(match_days)s AND %(run_date)s::DATE;
 
 INSERT INTO daily_summary (trx_date, status, trx_count, total_amount)
 SELECT trx_date, status, COUNT(*), SUM(COALESCE(wallet_amount, bank_amount))
 FROM recon_result
-WHERE trx_date BETWEEN %(run_date)s::DATE - 1 AND %(run_date)s::DATE
+WHERE trx_date BETWEEN %(run_date)s::DATE - %(match_days)s AND %(run_date)s::DATE
 GROUP BY trx_date, status;
 
 -- Shown in the terminal.
 SELECT trx_date, status, trx_count, total_amount
 FROM daily_summary
-WHERE trx_date BETWEEN %(run_date)s::DATE - 1 AND %(run_date)s::DATE
+WHERE trx_date BETWEEN %(run_date)s::DATE - %(match_days)s AND %(run_date)s::DATE
 ORDER BY trx_date, status;

@@ -1,6 +1,6 @@
 -- Compare wallet and bank records, and give every transaction a status.
--- Processes the run date and checks the day before again, because a transaction
--- close to midnight can arrive in the bank file one day later.
+-- Processes the run date and checks the previous days again, because the bank may
+-- record a transaction late. %(match_days)s comes from MATCH_WINDOW_DAYS in src/config.py.
 
 CREATE TABLE IF NOT EXISTS recon_result (
     trx_date      DATE NOT NULL,  -- wallet file date, or bank file date if not in wallet
@@ -14,19 +14,19 @@ CREATE TABLE IF NOT EXISTS recon_result (
     status        TEXT
 );
 
--- Remove the results of both days, then build them again.
+-- Remove the results of these days, then build them again.
 DELETE FROM recon_result
-WHERE trx_date BETWEEN %(run_date)s::DATE - 1 AND %(run_date)s::DATE;
+WHERE trx_date BETWEEN %(run_date)s::DATE - %(match_days)s AND %(run_date)s::DATE;
 
 WITH wallet AS (
-    -- One day further back, to recognise bank rows that belong to that day.
+    -- Further back than the results, to recognise late bank rows of older transactions.
     SELECT * FROM clean_wallet
-    WHERE file_date BETWEEN %(run_date)s::DATE - 2 AND %(run_date)s::DATE
+    WHERE file_date BETWEEN %(run_date)s::DATE - 2 * %(match_days)s AND %(run_date)s::DATE
 ),
 bank AS (
-    -- One day ahead, so rerunning an old date still finds its late transactions.
+    -- Also look ahead, so rerunning an old date still finds its late transactions.
     SELECT * FROM clean_bank
-    WHERE file_date BETWEEN %(run_date)s::DATE - 2 AND %(run_date)s::DATE + 1
+    WHERE file_date BETWEEN %(run_date)s::DATE - %(match_days)s AND %(run_date)s::DATE + %(match_days)s
 ),
 paired AS (
     SELECT
@@ -43,7 +43,7 @@ paired AS (
     FROM wallet
     FULL OUTER JOIN bank
         ON  bank.trx_id = wallet.trx_id
-        AND bank.file_date BETWEEN wallet.file_date AND wallet.file_date + 1
+        AND bank.file_date BETWEEN wallet.file_date AND wallet.file_date + %(match_days)s
 )
 INSERT INTO recon_result
     (trx_date, trx_id, user_id, type, wallet_amount, bank_amount, trx_at, booked_at, status)
@@ -63,11 +63,11 @@ SELECT
         ELSE 'MATCHED'
     END
 FROM paired
-WHERE trx_date BETWEEN %(run_date)s::DATE - 1 AND %(run_date)s::DATE;
+WHERE trx_date BETWEEN %(run_date)s::DATE - %(match_days)s AND %(run_date)s::DATE;
 
 -- Shown in the terminal.
 SELECT trx_date, status, COUNT(*) AS transactions
 FROM recon_result
-WHERE trx_date BETWEEN %(run_date)s::DATE - 1 AND %(run_date)s::DATE
+WHERE trx_date BETWEEN %(run_date)s::DATE - %(match_days)s AND %(run_date)s::DATE
 GROUP BY trx_date, status
 ORDER BY trx_date, status;

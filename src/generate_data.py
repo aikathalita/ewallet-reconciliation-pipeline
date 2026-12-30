@@ -5,16 +5,19 @@ Output:
   data/incoming/bank_YYYY-MM-DD.csv     what the bank booked that day
   data/answer_key/answer_key.csv        planted errors, for evaluation only
 
-One extra day is written after the last day. Its wallet file has only a header,
-and its bank file has only the late transactions from the day before.
+A few extra days are written after the last day. Their wallet files have only a
+header, and their bank files have only late transactions from earlier days.
 All timestamps are local time in Asia/Jakarta.
 """
 
 import argparse
 import csv
 import random
+from collections import defaultdict
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
+
+from config import MATCH_WINDOW_DAYS
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
@@ -26,7 +29,10 @@ TRX_TYPES = ["PAYMENT", "TRANSFER", "TOPUP", "CASHOUT"]
 # Amounts are rounded to a realistic step for each type (in rupiah).
 AMOUNT_STEP = {"PAYMENT": 500, "TRANSFER": 1_000, "TOPUP": 10_000, "CASHOUT": 50_000}
 
-ERROR_TYPES = ["MISSING_IN_BANK", "MISSING_IN_WALLET", "AMOUNT_MISMATCH", "DUPLICATE", "LATE"]
+# LATE: just before midnight, booked the next day. LATE_MULTI_DAY: booked 2 or more days later.
+ERROR_TYPES = [
+    "MISSING_IN_BANK", "MISSING_IN_WALLET", "AMOUNT_MISMATCH", "DUPLICATE", "LATE", "LATE_MULTI_DAY",
+]
 ERROR_RATE = 0.01  # share of daily transactions, for each error type
 
 # Relative traffic for hour 0..23: quiet at night, busy at lunch and evening.
@@ -80,18 +86,19 @@ def make_transactions(rng, day, count, users, merchants):
     return transactions
 
 
-def split_into_files(rng, day, transactions):
+def split_records(rng, day, transactions):
     """Turn true transactions into wallet rows, bank rows and answer key rows."""
     end_of_day = datetime.combine(day, time(23, 59, 59))
-    next_midnight = datetime.combine(day + timedelta(days=1), time())
-    wallet, bank_today, bank_tomorrow, key = [], [], [], []
-    duplicate_count = 0
+    midnight = datetime.combine(day, time())
+    long_delays = range(2, MATCH_WINDOW_DAYS + 1)
+    wallet, bank, key = [], [], []
+    duplicate_count = long_delay_count = 0
 
     for trx in transactions:
         error = trx["error"]
         detail = ""
         wallet_row = {column: trx[column] for column in WALLET_COLUMNS}
-        # Normal bookings stay on the same day; only LATE ones cross midnight.
+        # Normal bookings stay on the same day; only late ones cross midnight.
         booked_at = min(trx["trx_at"] + timedelta(seconds=rng.randint(1, 120)), end_of_day)
         bank_row = {"trx_id": trx["trx_id"], "amount": trx["amount"], "booked_at": booked_at}
 
@@ -102,15 +109,18 @@ def split_into_files(rng, day, transactions):
             bank_row["amount"] += difference
             detail = f"wallet={trx['amount']} bank={bank_row['amount']}"
         elif error == "LATE":
-            bank_row["booked_at"] = next_midnight + timedelta(seconds=rng.randint(1, 7_200))
+            bank_row["booked_at"] = midnight + timedelta(days=1, seconds=rng.randint(1, 7_200))
             detail = f"booked_at={bank_row['booked_at']}"
+        elif error == "LATE_MULTI_DAY":  # take turns: 2 days, 3 days, 2 days, ...
+            delay = long_delays[long_delay_count % len(long_delays)]
+            long_delay_count += 1
+            bank_row["booked_at"] = midnight + timedelta(days=delay, seconds=rng.randint(1, 86_399))
+            detail = f"booked_at={bank_row['booked_at']} days_late={delay}"
 
         if error != "MISSING_IN_WALLET":
             wallet.append(wallet_row)
-        if error == "LATE":
-            bank_tomorrow.append(bank_row)
-        elif error != "MISSING_IN_BANK":
-            bank_today.append(bank_row)
+        if error != "MISSING_IN_BANK":
+            bank.append(bank_row)
 
         if error == "DUPLICATE":  # alternate between the two files
             duplicate_count += 1
@@ -119,13 +129,13 @@ def split_into_files(rng, day, transactions):
                 detail = "file=wallet"
             else:
                 again = min(booked_at + timedelta(seconds=rng.randint(1, 60)), end_of_day)
-                bank_today.append({**bank_row, "booked_at": again})
+                bank.append({**bank_row, "booked_at": again})
                 detail = "file=bank"
 
         if error:
             key.append({"trx_date": day, "trx_id": trx["trx_id"], "error_type": error, "detail": detail})
 
-    return wallet, bank_today, bank_tomorrow, key
+    return wallet, bank, key
 
 
 def write_csv(path, columns, rows):
@@ -158,16 +168,20 @@ def generate(start, days, trx_per_day, seed, data_dir=DATA_DIR):
         for old_file in incoming.glob(pattern):
             old_file.unlink()
 
-    key, late_from_yesterday = [], []
+    key = []
+    bank_files = defaultdict(list)  # date -> rows; a row goes into the file of its booking date
     for offset in range(days):
         day = start + timedelta(days=offset)
         transactions = make_transactions(rng, day, trx_per_day, users, merchants)
-        wallet, bank, late, day_key = split_into_files(rng, day, transactions)
-        write_day(incoming, day, wallet, late_from_yesterday + bank)
-        late_from_yesterday = late
+        wallet, bank, day_key = split_records(rng, day, transactions)
+        for row in bank:
+            bank_files[row["booked_at"].date()].append(row)
+        write_day(incoming, day, wallet, bank_files[day])
         key += day_key
 
-    write_day(incoming, start + timedelta(days=days), [], late_from_yesterday)
+    for offset in range(days, days + MATCH_WINDOW_DAYS):  # extra days for late transactions
+        day = start + timedelta(days=offset)
+        write_day(incoming, day, [], bank_files[day])
     write_csv(answer_key / "answer_key.csv", KEY_COLUMNS, key)
     print(f"answer key: {len(key)} planted errors")
 
