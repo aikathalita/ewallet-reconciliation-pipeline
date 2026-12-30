@@ -1,4 +1,35 @@
+# Settings shared by all Airflow services.
+x-airflow: &airflow
+  image: apache/airflow:3.4.1
+  environment: &airflow-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg://airflow:${AIRFLOW_DB_PASSWORD:?set it in .env}@airflow-db/airflow
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:?set it in .env}
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    # Used by our own code in src/
+    PYTHONPATH: /opt/airflow/project/src
+    POSTGRES_HOST: postgres
+    POSTGRES_USER: ${POSTGRES_USER:?set it in .env}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
+    POSTGRES_DB: ${POSTGRES_DB:?set it in .env}
+  volumes:
+    - ./dags:/opt/airflow/dags:ro
+    - ./src:/opt/airflow/project/src:ro
+    - ./sql:/opt/airflow/project/sql:ro
+    # Only the incoming files. The answer key is not visible to the pipeline.
+    - ./data/incoming:/opt/airflow/project/data/incoming:ro
+    - airflow_logs:/opt/airflow/logs
+  depends_on: &airflow-depends-on
+    airflow-init:
+      condition: service_completed_successfully
+    postgres:
+      condition: service_healthy
+
 services:
+  # Our data: raw, clean and result tables.
   postgres:
     image: postgres:17.12
     environment:
@@ -15,5 +46,75 @@ services:
       timeout: 3s
       retries: 10
 
+  # Airflow's own notes: which run succeeded, which failed.
+  airflow-db:
+    image: postgres:17.12
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: ${AIRFLOW_DB_PASSWORD:?set it in .env}
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "airflow", "-d", "airflow"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Runs once: prepares Airflow's database and the admin login, then exits.
+  airflow-init:
+    <<: *airflow
+    command: version
+    environment:
+      <<: *airflow-env
+      _AIRFLOW_DB_MIGRATE: "true"
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: admin
+      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?set it in .env}
+    depends_on:
+      airflow-db:
+        condition: service_healthy
+
+  # Web page at http://localhost:8080
+  airflow-apiserver:
+    <<: *airflow
+    command: api-server
+    ports:
+      - "127.0.0.1:8080:8080" # reachable from this computer only
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+
+  # Reads the files in dags/
+  airflow-dag-processor:
+    <<: *airflow
+    command: dag-processor
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type DagProcessorJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 20s
+      retries: 5
+      start_period: 60s
+
+  # Decides what runs when, and runs the tasks.
+  airflow-scheduler:
+    <<: *airflow
+    command: scheduler
+    depends_on:
+      <<: *airflow-depends-on
+      airflow-apiserver:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8974/health"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+
 volumes:
   postgres_data:
+  airflow_db_data:
+  airflow_logs:
