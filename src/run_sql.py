@@ -11,7 +11,7 @@ import psycopg
 
 from db import SQL_DIR, connect
 
-STEPS = ["transform"]
+STEPS = ["transform", "reconcile", "summary"]
 
 
 def run_step(step, run_date):
