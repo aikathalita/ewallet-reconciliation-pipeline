@@ -84,8 +84,8 @@ You need Docker with Docker Compose, Python 3.11 or newer, and about 4 GB of fre
 **1. Get the code and install the Python packages**
 
 ```bash
-git clone <repository-url> ewallet-reconciliation
-cd ewallet-reconciliation
+git clone https://github.com/aikathalita/ewallet-reconciliation-pipeline.git
+cd ewallet-reconciliation-pipeline
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
