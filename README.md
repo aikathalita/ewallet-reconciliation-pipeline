@@ -154,6 +154,10 @@ docs/       Runbook and screenshots
 
 If a run fails, see the [runbook](docs/runbook.md).
 
+## AI assistance
+
+This project was built with the help of [Claude Code](https://claude.com/claude-code). The results were checked with automated tests and against the answer key of planted errors.
+
 ## Limitations
 
 - **The data is simpler than real data.** It contains only the error types I planned for, and each type affects 1% of transactions. That rate was chosen for testing and is not based on real figures.
