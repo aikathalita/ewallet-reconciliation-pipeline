@@ -147,3 +147,19 @@ def test_simulated_data_is_fully_detected_and_reruns_change_nothing(tmp_path):
     for run_date in (all_days[0], all_days[2], all_days[1]):  # rerun old dates, out of order
         run_pipeline(incoming, run_date)
     assert [sorted(map(str, query(f"SELECT * FROM {table}"))) for table in tables] == before
+
+
+def test_day_processed_after_later_days_repairs_their_results(tmp_path):
+    """Day 1 failed at first, days 2 and 3 went on, then day 1 is run again."""
+    write_files(tmp_path, day(1), wallet=[("LATE", 1000, "23:50:00"), ("LATER", 1000, "10:00:00")])
+    write_files(tmp_path, day(2), bank=[("LATE", 1000)])
+    write_files(tmp_path, day(3), bank=[("LATER", 1000)])
+
+    for number in (2, 3, 1):
+        run_pipeline(tmp_path, day(number))
+
+    assert sorted(query("SELECT trx_id, trx_date, status FROM recon_result")) == [
+        ("LATE", day(1), "MATCHED_LATE"),
+        ("LATER", day(1), "MATCHED_LATE"),
+    ]
+    assert query("SELECT trx_date, status, trx_count FROM daily_summary") == [(day(1), "MATCHED_LATE", 2)]

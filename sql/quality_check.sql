@@ -8,19 +8,21 @@ FROM (
     UNION ALL
     SELECT trx_id, bank_ref, file_date FROM clean_bank
 ) AS ids
-WHERE file_date BETWEEN %(run_date)s::DATE - %(match_days)s AND %(run_date)s::DATE
+WHERE file_date BETWEEN %(run_date)s::DATE - %(match_days)s AND %(run_date)s::DATE + %(match_days)s
   AND (COALESCE(TRIM(trx_id), '') = '' OR COALESCE(TRIM(other_id), '') = '')
 
 UNION ALL
 
--- 2. No transaction appears twice in the result.
+-- 2. No transaction appears twice in the result. One exception: a bank record that came
+--    after the matching window is reported on its own date, as MISSING_IN_WALLET.
 SELECT 'duplicate_in_result', COUNT(*)
 FROM (
     SELECT trx_id
     FROM recon_result
-    WHERE trx_date BETWEEN %(run_date)s::DATE - %(match_days)s AND %(run_date)s::DATE
+    WHERE trx_date BETWEEN %(run_date)s::DATE - %(match_days)s AND %(run_date)s::DATE + %(match_days)s
     GROUP BY trx_id
-    HAVING COUNT(*) > 1
+    HAVING COUNT(*) > COUNT(DISTINCT trx_date)
+        OR (COUNT(*) > 1 AND MAX(trx_date) - MIN(trx_date) <= %(match_days)s)
 ) AS repeated
 
 UNION ALL
@@ -28,7 +30,7 @@ UNION ALL
 -- 3. Every transaction in the wallet file is in the result.
 SELECT 'wallet_not_in_result', COUNT(*)
 FROM raw_wallet
-WHERE file_date BETWEEN %(run_date)s::DATE - %(match_days)s AND %(run_date)s::DATE
+WHERE file_date BETWEEN %(run_date)s::DATE - %(match_days)s AND %(run_date)s::DATE + %(match_days)s
   AND NOT EXISTS (
       SELECT 1 FROM recon_result
       WHERE recon_result.trx_id = raw_wallet.trx_id
@@ -40,7 +42,7 @@ UNION ALL
 -- 4. Every status is one of the known statuses.
 SELECT 'invalid_status', COUNT(*)
 FROM recon_result
-WHERE trx_date BETWEEN %(run_date)s::DATE - %(match_days)s AND %(run_date)s::DATE
+WHERE trx_date BETWEEN %(run_date)s::DATE - %(match_days)s AND %(run_date)s::DATE + %(match_days)s
   AND (status IS NULL OR status NOT IN (
       'MATCHED', 'AMOUNT_MISMATCH', 'MISSING_IN_BANK', 'MISSING_IN_WALLET', 'PENDING', 'MATCHED_LATE'
   ));

@@ -10,16 +10,16 @@ CREATE TABLE IF NOT EXISTS daily_summary (
 );
 
 DELETE FROM daily_summary
-WHERE trx_date BETWEEN %(run_date)s::DATE - %(match_days)s AND %(run_date)s::DATE;
+WHERE trx_date BETWEEN %(run_date)s::DATE - %(match_days)s AND %(run_date)s::DATE + %(match_days)s;
 
 INSERT INTO daily_summary (trx_date, status, trx_count, total_amount)
 SELECT trx_date, status, COUNT(*), SUM(COALESCE(wallet_amount, bank_amount))
 FROM recon_result
-WHERE trx_date BETWEEN %(run_date)s::DATE - %(match_days)s AND %(run_date)s::DATE
+WHERE trx_date BETWEEN %(run_date)s::DATE - %(match_days)s AND %(run_date)s::DATE + %(match_days)s
 GROUP BY trx_date, status;
 
 -- Shown in the terminal.
 SELECT trx_date, status, trx_count, total_amount
 FROM daily_summary
-WHERE trx_date BETWEEN %(run_date)s::DATE - %(match_days)s AND %(run_date)s::DATE
+WHERE trx_date BETWEEN %(run_date)s::DATE - %(match_days)s AND %(run_date)s::DATE + %(match_days)s
 ORDER BY trx_date, status;
